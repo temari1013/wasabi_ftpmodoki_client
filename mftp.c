@@ -57,6 +57,13 @@ int main(int argc, char *argv[]) {
       if (strncmp(buffer, "quit", 4) == 0) {
         break;
       }
+      if (strcmp(buffer, "exit") == 0 || strcmp(buffer, "exit\n") == 0 ||
+          strcmp(buffer, "exit\r\n") == 0) {
+        printf("[send command] exit\n");
+        fputs("exit\n", out);
+        fflush(out);
+        break;
+      }
 
       // PUT コマンド
       if (strncmp(buffer, "put", 3) == 0) {
