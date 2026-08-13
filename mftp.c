@@ -16,9 +16,11 @@
 int main(int argc, char *argv[]) {
   int portno;
   int sock;
+  int command_index = 4;
 
-  if (argc != 3) {
-    fprintf(stderr, "invalid argv");
+  if (argc != 3 &&
+      (argc < 5 || strcmp(argv[3], "-c") != 0)) {
+    fprintf(stderr, "usage: %s host port [-c command ...]\n", argv[0]);
     return 1;
   }
 
@@ -38,9 +40,20 @@ int main(int argc, char *argv[]) {
     while (1) {
       char buffer[1024];
 
-      printf("waiting command...\n");
-      // コマンド入力を受け取る
-      fgets(buffer, sizeof(buffer), stdin);
+      if (argc > 3) {
+        if (command_index >= argc)
+          break;
+        if (snprintf(buffer, sizeof(buffer), "%s", argv[command_index++]) >=
+            sizeof(buffer)) {
+          fprintf(stderr, "command is too long\n");
+          return 1;
+        }
+      } else {
+        printf("waiting command...\n");
+        // コマンド入力を受け取る
+        if (fgets(buffer, sizeof(buffer), stdin) == NULL)
+          break;
+      }
       if (strncmp(buffer, "quit", 4) == 0) {
         break;
       }
@@ -64,6 +77,7 @@ int main(int argc, char *argv[]) {
           if (fp != NULL) {
             printf("send: %s\n", filename);
             // コマンドの送信処理
+            printf("[send command] put %s %ld\n", filename, (long)filesize);
             fprintf(out, "put %s %ld\n", filename, (long)filesize);
             fflush(out);
 
@@ -77,6 +91,23 @@ int main(int argc, char *argv[]) {
             }
             fflush(out);
             fclose(fp);
+
+            char response[1024];
+            if (fgets(response, sizeof(response), in) == NULL) {
+              fprintf(stderr, "Failed to receive PUT response.\n");
+              return 1;
+            }
+
+            chomp(response);
+            if (strcmp(response, "ok") == 0) {
+              printf("PUT success: %s (%ld bytes)\n", filename,
+                     (long)filesize);
+            } else if (strcmp(response, "failed") == 0) {
+              fprintf(stderr, "PUT failed: %s\n", filename);
+            } else {
+              fprintf(stderr, "Unexpected PUT response: %s\n", response);
+              return 1;
+            }
           } else {
             printf("Failed to open: %s\n", filename);
           }
@@ -88,6 +119,7 @@ int main(int argc, char *argv[]) {
         //  pathはそのままサーバー側で指定するのに使える文字列を想定
         char path[1024];
         if (sscanf(buffer, "get %s", path) == 1) {
+          printf("[send command] get %s\n", path);
           fprintf(out, "get %s\n", path);
           fflush(out);
 
@@ -95,6 +127,8 @@ int main(int argc, char *argv[]) {
             char res_buf[1024];
 
             if (fgets(res_buf, sizeof(res_buf), in)) {
+              res_buf[strcspn(res_buf, "\r\n")] = '\0';
+              printf("[receive header] %s\n", res_buf);
               long filesize = atol(res_buf);
 
               if (filesize == -1) {
@@ -135,6 +169,7 @@ int main(int argc, char *argv[]) {
         }
       } else if (strncmp(buffer, "dir", 3) == 0) {
         // サーバー側のディレクトリ一覧を取得する
+        printf("[send command] dir\n");
         fprintf(out, "dir\n");
         fflush(out);
 
@@ -145,6 +180,7 @@ int main(int argc, char *argv[]) {
           char **vec;
 
           buffer_dir[strcspn(buffer_dir, "\r\n")] = '\0';
+          printf("[receive header] %s\n", buffer_dir);
           string_split(buffer_dir, ' ', &count, &vec);
 
           // コマンド判定
