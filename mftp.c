@@ -75,13 +75,16 @@ int main(int argc, char *argv[]) {
           FILE *fp = fopen(filename, "rb");
           char buf[1024];
 
-          // fstat でファイルサイズを取ってくる
-          struct stat file_stat;
-          off_t filesize;
-          stat(filename, &file_stat);
-          filesize = file_stat.st_size;
-
           if (fp != NULL) {
+            // 実際に開いたファイルのファイル記述子からサイズを取得する
+            struct stat file_stat;
+            if (fstat(fileno(fp), &file_stat) < 0) {
+              perror("fstat");
+              fclose(fp);
+              continue;
+            }
+            off_t filesize = file_stat.st_size;
+
             printf("send: %s\n", filename);
             // コマンドの送信処理
             printf("[send command] put %s %ld\n", filename, (long)filesize);
@@ -91,7 +94,7 @@ int main(int argc, char *argv[]) {
             // ファイルの送信処理
             // 送信するバイトサイズを決める
             while ((count = fread(buffer, 1, 1024, fp)) > 0) {
-              if (fwrite(buffer, 1, count, out) < 0) {
+              if (fwrite(buffer, 1, count, out) != (size_t)count) {
                 fclose(fp);
                 return -1;
               }
