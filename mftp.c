@@ -66,14 +66,13 @@ int main(int argc, char *argv[]) {
       }
 
       // PUT コマンド
-      if (strncmp(buffer, "put", 3) == 0) {
+      if (strncmp(buffer, "put", 3) == 0 && buffer[3] == ' ') {
         char filename[1024];
         int count;
 
-        if (sscanf(buffer, "put %s", filename) == 1) {
+        if (sscanf(buffer, "put %1023s", filename) == 1) {
           //  printf("file opning...");
           FILE *fp = fopen(filename, "rb");
-          char buf[1024];
 
           if (fp != NULL) {
             // 実際に開いたファイルのファイル記述子からサイズを取得する
@@ -99,6 +98,11 @@ int main(int argc, char *argv[]) {
                 return -1;
               }
             }
+            if (ferror(fp)) {
+              fprintf(stderr, "Failed to read file: %s\n", filename);
+              fclose(fp);
+              return 1;
+            }
             fflush(out);
             fclose(fp);
 
@@ -119,16 +123,16 @@ int main(int argc, char *argv[]) {
               return 1;
             }
           } else {
-            printf("Failed to open: %s\n", filename);
+            fprintf(stderr, "Failed to open: %s\n", filename);
           }
         } else {
-          printf("unexpected error in  sscanf");
+          fprintf(stderr, "unexpected error in sscanf\n");
         }
-      } else if (strncmp(buffer, "get", 3) == 0) {
+      } else if (strncmp(buffer, "get", 3) == 0 && buffer[3] == ' ') {
         // GET コマンド
         //  pathはそのままサーバー側で指定するのに使える文字列を想定
         char path[1024];
-        if (sscanf(buffer, "get %s", path) == 1) {
+        if (sscanf(buffer, "get %1023s", path) == 1) {
           printf("[send command] get %s\n", path);
           fprintf(out, "get %s\n", path);
           fflush(out);
@@ -142,11 +146,13 @@ int main(int argc, char *argv[]) {
               long filesize = atol(res_buf);
 
               if (filesize == -1) {
-                printf("File not found on server.\n");
+                fprintf(stderr, "File not found on server.\n");
                 continue;
               }
 
-              // filenameをpathから抽出する
+              // 最後の '/' の位置を使い、ファイル名のみを取り出す。
+              // サーバ側のディレクトリ構造に関係なく、受信ファイルを
+              // クライアント側のカレントディレクトリに保存する。
               char *filename = strrchr(path, '/');
               if (filename != NULL) {
                 filename++; // '/'の次の文字から始まる
@@ -156,7 +162,21 @@ int main(int argc, char *argv[]) {
 
               FILE *fp = fopen(filename, "wb");
               if (fp == NULL) {
-                printf("Failed to create file locally.\n");
+                fprintf(stderr, "Failed to create local file: %s\n", filename);
+
+                long remaining = filesize;
+                char discard_buf[1024];
+                while (remaining > 0) {
+                  int read_size = remaining > 1024 ? 1024 : remaining;
+                  int n = fread(discard_buf, 1, read_size, in);
+                  if (n <= 0)
+                    break;
+                  remaining -= n;
+                }
+                if (remaining > 0) {
+                  fprintf(stderr, "GET failed while discarding file data.\n");
+                  return 1;
+                }
                 continue;
               }
 
@@ -167,17 +187,26 @@ int main(int argc, char *argv[]) {
                 int n = fread(data_buf, 1, read_size, in);
                 if (n <= 0)
                   break;
-                fwrite(data_buf, 1, n, fp);
+                if (fwrite(data_buf, 1, n, fp) != (size_t)n) {
+                  fprintf(stderr, "Failed to write file: %s\n", filename);
+                  fclose(fp);
+                  return 1;
+                }
                 count -= n;
+              }
+              if (count > 0) {
+                fprintf(stderr, "GET failed: incomplete data\n");
+                fclose(fp);
+                return 1;
               }
               fclose(fp);
               printf("GET success: %s (%ld bytes)\n", path, filesize);
             }
           }
         } else {
-          printf("unexpected error in sscanf\n");
+          fprintf(stderr, "unexpected error in sscanf\n");
         }
-      } else if (strncmp(buffer, "dir", 3) == 0) {
+      } else if (strcmp(buffer, "dir") == 0 || strcmp(buffer, "dir\n") == 0) {
         // サーバー側のディレクトリ一覧を取得する
         printf("[send command] dir\n");
         fprintf(out, "dir\n");
@@ -194,7 +223,12 @@ int main(int argc, char *argv[]) {
           string_split(buffer_dir, ' ', &count, &vec);
 
           // コマンド判定
-          if (strcmp(vec[0], "OK") == 0) {
+          if (count >= 1 && strcmp(vec[0], "Err") == 0) {
+            fprintf(stderr, "DIR failed: %s\n", buffer_dir);
+            free_string_vector(count, vec);
+            break;
+          }
+          if (count == 2 && strcmp(vec[0], "OK") == 0) {
             long filesize = atol(vec[1]);
 
             char data_buf[1024];
@@ -202,13 +236,25 @@ int main(int argc, char *argv[]) {
             while (filesize > 0) {
               int read_size = filesize > 1024 ? 1024 : filesize;
               int n = fread(data_buf, 1, read_size, in);
+              if (n <= 0)
+                break;
               fwrite(data_buf, 1, n, stdout);
               filesize -= n;
+            }
+            if (filesize > 0) {
+              fprintf(stderr, "DIR failed: incomplete data\n");
+              free_string_vector(count, vec);
+              return 1;
             }
             free_string_vector(count, vec);
             break;
           }
           free_string_vector(count, vec);
+        }
+      } else {
+        fprintf(stderr, "Unknown command: %s", buffer);
+        if (strchr(buffer, '\n') == NULL) {
+          fputc('\n', stderr);
         }
       }
     }
@@ -217,6 +263,9 @@ int main(int argc, char *argv[]) {
     fprintf(stderr, "Connection failed\n");
     return 1;
   }
+  
+  fclose(out);
+  fclose(in);
   printf("exit");
   return 0;
  }
